@@ -1,0 +1,117 @@
+# Build artifacts
+build/
+*.o
+*.obj
+*.elf
+*.hex
+*.bin
+*.out
+*.map
+*.lst
+*.sym
+*.d
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.code-workspace
+
+# Temporary files
+*.tmp
+*.temp
+*.log
+*.bak
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.env.local
+.env.production
+.venv
+pip-log.txt
+pip-delete-this-directory.txt
+*.coverage
+.coverage
+.pytest_cache/
+.tox/
+
+# Node.js (if any)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test outputs
+test-reports/
+coverage/
+htmlcov/
+
+# Documentation build outputs
+docs/api/html/
+docs/api/latex/
+site/
+*.pdf
+
+# Docker
+.env.override
+docker-compose.override.yml
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Toolchain specific
+*.cmd
+*.ccxml
+*.projectspec
+*.cproject
+*.project
+.settings/
+.metadata/
+
+# Archives
+*.tar
+*.tar.gz
+*.zip
+*.rar
+*.7z
+
+# Security sensitive files
+*.key
+*.pem
+*.crt
+*.p12
+secrets/
+.env.local
+.env.production
+
+# Backup files
+*.backup
+*.bck
+
+# Large binary files
+*.iso
+*.dmg
+*.pkg
+*.deb
+*.rpm
+
+# Local configuration
+config.local.*
+*.local

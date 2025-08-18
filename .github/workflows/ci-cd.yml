@@ -1,0 +1,570 @@
+# CI/CD Pipeline for MCU Middleware Framework
+# Supports multi-platform builds, testing, and deployment
+
+name: MCU Middleware CI/CD
+
+on:
+  push:
+    branches: [ main, develop, 'feature/*', 'release/*' ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, develop ]
+  schedule:
+    # Run nightly builds at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      build_platforms:
+        description: 'Platforms to build (comma-separated: stm32,ti_c2000,all)'
+        required: false
+        default: 'all'
+      deploy_environment:
+        description: 'Deployment environment'
+        required: false
+        default: 'staging'
+        type: choice
+        options:
+        - staging
+        - production
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/mcu-middleware
+
+jobs:
+  # =============================================================================
+  # Code Quality and Static Analysis
+  # =============================================================================
+  code-quality:
+    runs-on: ubuntu-latest
+    name: Code Quality & Static Analysis
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install analysis tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cppcheck clang-format
+        pip install cpplint flake8 black isort
+
+    - name: Run C/C++ static analysis
+      run: |
+        echo "Running cppcheck..."
+        find . -name "*.c" -o -name "*.h" | xargs cppcheck \
+          --enable=warning,style,performance,portability \
+          --error-exitcode=1 \
+          --xml --xml-version=2 \
+          --output-file=cppcheck-report.xml || true
+        
+        echo "Running cpplint..."
+        find . -name "*.c" -o -name "*.h" | xargs cpplint \
+          --filter=-whitespace/line_length,-build/include_order \
+          --counting=detailed || true
+
+    - name: Check C code formatting
+      run: |
+        echo "Checking code formatting..."
+        find . -name "*.c" -o -name "*.h" | xargs clang-format --dry-run --Werror || true
+
+    - name: Run Python static analysis
+      run: |
+        echo "Running Python linting..."
+        find . -name "*.py" | xargs flake8 --max-line-length=100 || true
+        find . -name "*.py" | xargs black --check --diff || true
+        find . -name "*.py" | xargs isort --check-only --diff || true
+
+    - name: Upload analysis reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: code-analysis-reports
+        path: |
+          cppcheck-report.xml
+          *.log
+
+  # =============================================================================
+  # Build Matrix - Multi-platform builds
+  # =============================================================================
+  build-matrix:
+    runs-on: ubuntu-latest
+    needs: code-quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # STM32 builds
+          - platform: stm32
+            target: STM32G474xx
+            build_type: Debug
+            docker_target: stm32-build
+          - platform: stm32
+            target: STM32G474xx
+            build_type: Release
+            docker_target: stm32-build
+          - platform: stm32
+            target: STM32F407xx
+            build_type: Release
+            docker_target: stm32-build
+          
+          # TI C2000 builds (when toolchain available)
+          - platform: ti_c2000
+            target: F28P55x
+            build_type: Release
+            docker_target: ti-c2000-build
+
+    name: Build ${{ matrix.platform }} ${{ matrix.target }} (${{ matrix.build_type }})
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Cache Docker layers
+      uses: actions/cache@v3
+      with:
+        path: /tmp/.buildx-cache
+        key: ${{ runner.os }}-buildx-${{ matrix.platform }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-buildx-${{ matrix.platform }}-
+          ${{ runner.os }}-buildx-
+
+    - name: Build Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        target: ${{ matrix.docker_target }}
+        push: false
+        tags: mcu-middleware:${{ matrix.platform }}-${{ matrix.target }}-${{ matrix.build_type }}
+        cache-from: type=local,src=/tmp/.buildx-cache
+        cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+        build-args: |
+          BUILDKIT_INLINE_CACHE=1
+
+    - name: Test build inside container
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/workspace \
+          -e PLATFORM=${{ matrix.platform }} \
+          -e TARGET_MCU=${{ matrix.target }} \
+          -e BUILD_TYPE=${{ matrix.build_type }} \
+          mcu-middleware:${{ matrix.platform }}-${{ matrix.target }}-${{ matrix.build_type }} \
+          python3 tools/build_system/build.py \
+            --platform ${{ matrix.platform }} \
+            --mcu ${{ matrix.target }} \
+            --build-type ${{ matrix.build_type }} \
+            --examples || true
+
+    - name: Extract build artifacts
+      if: always()
+      run: |
+        # Create artifacts directory
+        mkdir -p artifacts/${{ matrix.platform }}_${{ matrix.target }}_${{ matrix.build_type }}
+        
+        # Copy build outputs if they exist
+        if [ -d "build" ]; then
+          cp -r build/* artifacts/${{ matrix.platform }}_${{ matrix.target }}_${{ matrix.build_type }}/ || true
+        fi
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: build-artifacts-${{ matrix.platform }}-${{ matrix.target }}-${{ matrix.build_type }}
+        path: artifacts/
+        retention-days: 30
+
+    - name: Move cache
+      run: |
+        rm -rf /tmp/.buildx-cache
+        mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+
+  # =============================================================================
+  # Testing Suite
+  # =============================================================================
+  testing:
+    runs-on: ubuntu-latest
+    needs: build-matrix
+    name: Testing & Validation
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build testing image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        target: testing
+        push: false
+        tags: mcu-middleware:testing
+
+    - name: Run comprehensive tests
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/workspace \
+          -v test-reports:/workspace/test-reports \
+          mcu-middleware:testing
+
+    - name: Extract test reports
+      if: always()
+      run: |
+        # Copy test reports from Docker volume
+        docker run --rm \
+          -v test-reports:/source \
+          -v ${{ github.workspace }}/test-reports:/dest \
+          alpine:latest cp -r /source/. /dest/ || true
+
+    - name: Upload test reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: test-reports
+        path: test-reports/
+
+    - name: Publish test results
+      uses: dorny/test-reporter@v1
+      if: always()
+      with:
+        name: Test Results
+        path: 'test-reports/*.xml'
+        reporter: java-junit
+        fail-on-error: false
+
+  # =============================================================================
+  # Security Scanning
+  # =============================================================================
+  security:
+    runs-on: ubuntu-latest
+    needs: code-quality
+    name: Security Scanning
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+    - name: Build and scan Docker image
+      run: |
+        docker build -t mcu-middleware:security-scan .
+        docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+          -v ${{ github.workspace }}:/tmp \
+          aquasec/trivy:latest image --format json --output /tmp/trivy-docker.json \
+          mcu-middleware:security-scan || true
+
+    - name: Upload security scan results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: security-scan-results
+        path: |
+          trivy-results.sarif
+          trivy-docker.json
+
+  # =============================================================================
+  # Documentation Generation
+  # =============================================================================
+  documentation:
+    runs-on: ubuntu-latest
+    name: Generate Documentation
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install documentation tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y doxygen graphviz
+        pip install mkdocs mkdocs-material
+
+    - name: Generate API documentation
+      run: |
+        # Create Doxyfile if it doesn't exist
+        if [ ! -f "Doxyfile" ]; then
+          doxygen -g Doxyfile
+          sed -i 's/PROJECT_NAME.*/PROJECT_NAME = "MCU Middleware Framework"/' Doxyfile
+          sed -i 's/INPUT.*/INPUT = core\/ platforms\/ examples\//' Doxyfile
+          sed -i 's/RECURSIVE.*/RECURSIVE = YES/' Doxyfile
+          sed -i 's/GENERATE_HTML.*/GENERATE_HTML = YES/' Doxyfile
+          sed -i 's/OUTPUT_DIRECTORY.*/OUTPUT_DIRECTORY = docs\/api/' Doxyfile
+        fi
+        
+        doxygen Doxyfile
+
+    - name: Build documentation site
+      run: |
+        # Create mkdocs.yml if it doesn't exist
+        if [ ! -f "mkdocs.yml" ]; then
+          cat > mkdocs.yml << EOF
+        site_name: MCU Middleware Framework
+        site_description: Cross-platform MCU development framework
+        
+        nav:
+          - Home: README.md
+          - Getting Started: docs/getting_started.md
+          - API Reference: docs/api_reference.md
+          - Examples: 
+            - Basic GPIO: examples/basic_gpio/README.md
+            - UART Communication: examples/uart_communication/README.md
+            - ADC PWM Control: examples/adc_pwm_control/README.md
+        
+        theme:
+          name: material
+          palette:
+            primary: blue
+            accent: orange
+        
+        markdown_extensions:
+          - codehilite
+          - admonition
+        EOF
+        fi
+        
+        # Create README files for examples if they don't exist
+        for example in examples/*/; do
+          if [ ! -f "$example/README.md" ]; then
+            echo "# $(basename $example)" > "$example/README.md"
+            echo "Example documentation for $(basename $example)" >> "$example/README.md"
+          fi
+        done
+        
+        mkdocs build
+
+    - name: Deploy to GitHub Pages
+      uses: peaceiris/actions-gh-pages@v3
+      if: github.ref == 'refs/heads/main'
+      with:
+        github_token: ${{ secrets.GITHUB_TOKEN }}
+        publish_dir: ./site
+
+    - name: Upload documentation
+      uses: actions/upload-artifact@v3
+      with:
+        name: documentation
+        path: |
+          site/
+          docs/api/
+
+  # =============================================================================
+  # Container Registry Push
+  # =============================================================================
+  container-registry:
+    runs-on: ubuntu-latest
+    needs: [build-matrix, testing, security]
+    if: github.event_name != 'pull_request'
+    name: Push to Container Registry
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Build and push development image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        target: development
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Build and push production image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        target: production
+        push: true
+        tags: |
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-${{ github.sha }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  # =============================================================================
+  # Release Management
+  # =============================================================================
+  release:
+    runs-on: ubuntu-latest
+    needs: [container-registry, documentation]
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Create Release
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Download all artifacts
+      uses: actions/download-artifact@v3
+
+    - name: Create release archive
+      run: |
+        # Create release package
+        mkdir -p release-package
+        
+        # Copy source code
+        cp -r core platforms examples tools docs release-package/
+        cp README.md PROJECT_SUMMARY.md Dockerfile docker-compose.yml release-package/
+        
+        # Copy build artifacts
+        if [ -d "build-artifacts-stm32-STM32G474xx-Release" ]; then
+          mkdir -p release-package/binaries/stm32
+          cp -r build-artifacts-stm32-STM32G474xx-Release/* release-package/binaries/stm32/
+        fi
+        
+        # Copy documentation
+        if [ -d "documentation" ]; then
+          cp -r documentation/* release-package/docs/
+        fi
+        
+        # Create archive
+        tar -czf mcu-middleware-framework-${{ github.ref_name }}.tar.gz release-package/
+        zip -r mcu-middleware-framework-${{ github.ref_name }}.zip release-package/
+
+    - name: Generate release notes
+      run: |
+        cat > RELEASE_NOTES.md << EOF
+        # MCU Middleware Framework ${{ github.ref_name }}
+        
+        ## Changes in this release
+        
+        $(git log --pretty=format:"- %s" $(git describe --tags --abbrev=0 HEAD^)..HEAD)
+        
+        ## Supported Platforms
+        
+        - STM32G474xx (ARM Cortex-M4)
+        - STM32F407xx (ARM Cortex-M4)
+        - TI C2000 F28P55x (C28x)
+        
+        ## Build Artifacts
+        
+        This release includes pre-built binaries for supported platforms and comprehensive documentation.
+        
+        ## Docker Images
+        
+        Docker images are available at:
+        - \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}\`
+        - \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-${{ github.sha }}\`
+        
+        ## Installation
+        
+        1. Download the release archive
+        2. Extract to your development directory
+        3. Follow the getting started guide in \`docs/getting_started.md\`
+        
+        For Docker deployment:
+        \`\`\`bash
+        docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+        docker-compose up mcu-dev
+        \`\`\`
+        EOF
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v1
+      with:
+        files: |
+          mcu-middleware-framework-${{ github.ref_name }}.tar.gz
+          mcu-middleware-framework-${{ github.ref_name }}.zip
+        body_path: RELEASE_NOTES.md
+        draft: false
+        prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
+        generate_release_notes: true
+
+  # =============================================================================
+  # Deployment to Staging/Production
+  # =============================================================================
+  deploy:
+    runs-on: ubuntu-latest
+    needs: container-registry
+    if: github.ref == 'refs/heads/main' || github.event.inputs.deploy_environment
+    name: Deploy to ${{ github.event.inputs.deploy_environment || 'staging' }}
+    environment: ${{ github.event.inputs.deploy_environment || 'staging' }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Deploy to environment
+      run: |
+        echo "Deploying to ${{ github.event.inputs.deploy_environment || 'staging' }}"
+        echo "Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-${{ github.sha }}"
+        
+        # This would typically involve:
+        # 1. Connecting to your deployment infrastructure
+        # 2. Updating container orchestration (K8s, Docker Swarm, etc.)
+        # 3. Running health checks
+        # 4. Notifying stakeholders
+        
+        # Example deployment command (customize for your infrastructure):
+        # kubectl set image deployment/mcu-middleware mcu-middleware=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-${{ github.sha }}
+
+  # =============================================================================
+  # Cleanup
+  # =============================================================================
+  cleanup:
+    runs-on: ubuntu-latest
+    needs: [deploy, release]
+    if: always()
+    name: Cleanup
+    
+    steps:
+    - name: Clean up old artifacts
+      run: |
+        echo "Cleaning up temporary artifacts and caches"
+        # This step would clean up old build artifacts, caches, etc.
+        # to prevent storage bloat in the CI/CD system

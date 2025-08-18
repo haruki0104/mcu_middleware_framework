@@ -1,0 +1,148 @@
+# Docker Compose Override for Local Development
+# This file provides local development overrides and is ignored by git
+# Copy this to docker-compose.override.yml and customize for your environment
+
+version: '3.8'
+
+services:
+  # Development environment with local customizations
+  mcu-dev:
+    volumes:
+      # Add additional volume mounts for your local development
+      # - ~/.ssh:/home/dev/.ssh:ro  # SSH keys for git
+      # - ~/.gitconfig:/home/dev/.gitconfig:ro  # Git configuration
+      # - /path/to/local/toolchains:/opt/toolchains  # Local toolchain paths
+      
+      # Hardware device mappings (uncomment as needed)
+      # - /dev/ttyUSB0:/dev/ttyUSB0  # USB serial devices
+      # - /dev/ttyACM0:/dev/ttyACM0  # USB CDC devices
+      - /dev/bus/usb:/dev/bus/usb  # USB devices for debuggers
+    
+    environment:
+      # Override default environment variables
+      - USER_ID=${USER_ID:-1000}
+      - GROUP_ID=${GROUP_ID:-1000}
+      # - TI_C2000_TOOLCHAIN_PATH=/opt/toolchains/ti-cgt-c2000
+      # - STM32CUBE_HAL_PATH=/opt/toolchains/STM32Cube
+    
+    # Expose additional ports for debugging
+    ports:
+      - "3333:3333"  # OpenOCD
+      - "4444:4444"  # OpenOCD telnet
+      - "2331:2331"  # J-Link GDB server
+      - "19020:19020"  # J-Link RTT
+    
+    # Add network access for downloading dependencies
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+
+  # STM32 builder with local toolchain
+  stm32-builder:
+    volumes:
+      # Mount local STM32 toolchain if available
+      # - /opt/STM32Cube:/opt/STM32Cube:ro
+      # - /usr/local/arm-toolchain:/usr/local/arm-toolchain:ro
+      - ./build:/workspace/build  # Persist build outputs locally
+    
+    environment:
+      # Override toolchain paths for local development
+      # - ARM_TOOLCHAIN_PATH=/usr/local/arm-toolchain/bin
+      # - STM32CUBE_HAL_PATH=/opt/STM32Cube/Repository/STM32Cube_FW_G4_V1.5.0
+      - MAKEFLAGS=-j$(nproc)  # Parallel builds
+
+  # TI C2000 builder with local toolchain
+  ti-c2000-builder:
+    volumes:
+      # Mount local TI toolchain if available
+      # - /opt/ti:/opt/ti:ro
+      - ./build:/workspace/build  # Persist build outputs locally
+    
+    environment:
+      # Override toolchain paths for local development
+      # - TI_C2000_TOOLCHAIN_PATH=/opt/ti/ccs/tools/compiler/ti-cgt-c2000
+      # - C2000WARE_PATH=/opt/ti/c2000/C2000Ware
+      - MAKEFLAGS=-j$(nproc)  # Parallel builds
+
+  # Documentation service with live reload
+  docs:
+    volumes:
+      # Mount source for live editing
+      - ./docs:/workspace/docs
+      - ./README.md:/workspace/README.md
+    
+    environment:
+      - LIVE_RELOAD=true
+    
+    ports:
+      - "8000:8000"  # Documentation server
+      - "35729:35729"  # Live reload port
+
+# Additional services for local development
+  # Database for storing build metadata (optional)
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_DB=mcu_middleware
+      - POSTGRES_USER=developer
+      - POSTGRES_PASSWORD=devpass
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  # Redis for caching build artifacts (optional)
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+
+  # File server for hosting build artifacts
+  file-server:
+    image: nginx:alpine
+    volumes:
+      - ./build:/usr/share/nginx/html/builds:ro
+      - ./docs:/usr/share/nginx/html/docs:ro
+    ports:
+      - "8080:80"
+
+volumes:
+  postgres_data:
+  redis_data:
+
+# Development network with custom subnet
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+
+# Examples of environment-specific configurations:
+
+# For Windows development (uncomment and modify as needed):
+# services:
+#   mcu-dev:
+#     volumes:
+#       - type: bind
+#         source: .
+#         target: /workspace
+#         consistency: cached  # Better performance on Windows/Mac
+
+# For macOS development (uncomment and modify as needed):
+# services:
+#   mcu-dev:
+#     volumes:
+#       - type: bind
+#         source: .
+#         target: /workspace
+#         consistency: delegated  # Better performance on macOS
+
+# For CI/CD testing locally:
+# services:
+#   mcu-dev:
+#     environment:
+#       - CI=true
+#       - GITHUB_ACTIONS=true

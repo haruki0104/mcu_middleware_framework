@@ -1,0 +1,298 @@
+# Docker Compose configuration for MCU Middleware Framework
+# Supports multi-platform builds and development environments
+
+version: '3.8'
+
+services:
+  # =============================================================================
+  # Development Environment - Full interactive development container
+  # =============================================================================
+  mcu-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+      args:
+        - BUILDKIT_INLINE_CACHE=1
+    image: mcu-middleware:dev
+    container_name: mcu-dev-container
+    volumes:
+      # Mount source code for live development
+      - .:/workspace
+      # Persist build artifacts
+      - build-cache:/workspace/build
+      # Mount USB devices for hardware flashing (requires privileged mode)
+      - /dev:/dev
+    working_dir: /workspace
+    environment:
+      - PLATFORM=${PLATFORM:-stm32}
+      - BUILD_TYPE=${BUILD_TYPE:-Debug}
+      - TARGET_MCU=${TARGET_MCU:-STM32G474xx}
+    privileged: true  # Required for USB device access
+    stdin_open: true
+    tty: true
+    networks:
+      - mcu-network
+    ports:
+      - "3333:3333"  # OpenOCD debugging
+      - "4444:4444"  # OpenOCD telnet
+      - "8080:8080"  # Development server (if needed)
+    command: /bin/bash
+
+  # =============================================================================
+  # STM32 Build Service - Dedicated STM32 build environment
+  # =============================================================================
+  stm32-builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: stm32-build
+      args:
+        - BUILDKIT_INLINE_CACHE=1
+    image: mcu-middleware:stm32-builder
+    container_name: stm32-builder-container
+    volumes:
+      - .:/workspace
+      - stm32-build-cache:/workspace/build
+    working_dir: /workspace
+    environment:
+      - PLATFORM=stm32
+      - BUILD_TYPE=${BUILD_TYPE:-Release}
+      - TARGET_MCU=${TARGET_MCU:-STM32G474xx}
+    networks:
+      - mcu-network
+    command: python3 tools/build_system/build.py --platform stm32 --examples
+
+  # =============================================================================
+  # TI C2000 Build Service - Dedicated TI C2000 build environment
+  # =============================================================================
+  ti-c2000-builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: ti-c2000-build
+      args:
+        - BUILDKIT_INLINE_CACHE=1
+    image: mcu-middleware:ti-c2000-builder
+    container_name: ti-c2000-builder-container
+    volumes:
+      - .:/workspace
+      - ti-c2000-build-cache:/workspace/build
+    working_dir: /workspace
+    environment:
+      - PLATFORM=ti_c2000
+      - BUILD_TYPE=${BUILD_TYPE:-Release}
+      - TARGET_MCU=${TARGET_MCU:-F28P55x}
+    networks:
+      - mcu-network
+    # Note: TI C2000 build might require additional setup
+    command: echo "TI C2000 toolchain setup required"
+
+  # =============================================================================
+  # Testing Service - Automated testing and validation
+  # =============================================================================
+  tester:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: testing
+      args:
+        - BUILDKIT_INLINE_CACHE=1
+    image: mcu-middleware:tester
+    container_name: mcu-tester-container
+    volumes:
+      - .:/workspace
+      - test-reports:/workspace/test-reports
+    working_dir: /workspace
+    environment:
+      - COVERAGE_REPORT=1
+      - TEST_PLATFORM=${TEST_PLATFORM:-all}
+    networks:
+      - mcu-network
+    command: |
+      bash -c "
+        echo 'Running comprehensive tests...'
+        # Static analysis
+        find . -name '*.c' -o -name '*.h' | xargs cppcheck --xml --xml-version=2 2> test-reports/cppcheck.xml || true
+        # Run tests if available
+        if [ -d 'tests' ]; then
+          python3 -m pytest tests/ -v --junitxml=test-reports/pytest.xml --cov=. --cov-report=xml:test-reports/coverage.xml || true
+        fi
+        echo 'Tests completed. Reports available in test-reports/'
+      "
+
+  # =============================================================================
+  # Production Service - Minimal runtime for deployment
+  # =============================================================================
+  production:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+      args:
+        - BUILDKIT_INLINE_CACHE=1
+    image: mcu-middleware:production
+    container_name: mcu-production-container
+    volumes:
+      - production-artifacts:/workspace/artifacts
+    working_dir: /workspace
+    environment:
+      - DEPLOYMENT_ENV=production
+    networks:
+      - mcu-network
+    ports:
+      - "3333:3333"  # OpenOCD for flashing
+    restart: unless-stopped
+
+  # =============================================================================
+  # Documentation Service - Generate and serve documentation
+  # =============================================================================
+  docs:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    image: mcu-middleware:docs
+    container_name: mcu-docs-container
+    volumes:
+      - .:/workspace
+      - docs-output:/workspace/docs-output
+    working_dir: /workspace
+    environment:
+      - DOCS_FORMAT=html
+    networks:
+      - mcu-network
+    ports:
+      - "8000:8000"  # Documentation server
+    command: |
+      bash -c "
+        echo 'Setting up documentation environment...'
+        pip3 install mkdocs mkdocs-material doxygen
+        
+        # Generate API documentation with Doxygen (if Doxyfile exists)
+        if [ -f 'Doxyfile' ]; then
+          doxygen Doxyfile
+        fi
+        
+        # Serve documentation
+        if [ -f 'mkdocs.yml' ]; then
+          mkdocs serve --dev-addr=0.0.0.0:8000
+        else
+          echo 'Serving static documentation...'
+          cd docs && python3 -m http.server 8000 --bind 0.0.0.0
+        fi
+      "
+
+  # =============================================================================
+  # Multi-platform Builder - Build for all supported platforms
+  # =============================================================================
+  multi-builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    image: mcu-middleware:multi-builder
+    container_name: mcu-multi-builder-container
+    volumes:
+      - .:/workspace
+      - multi-build-cache:/workspace/build
+    working_dir: /workspace
+    environment:
+      - BUILD_ALL_PLATFORMS=1
+      - PARALLEL_BUILDS=2
+    networks:
+      - mcu-network
+    command: |
+      bash -c "
+        echo 'Building for all supported platforms...'
+        
+        # STM32 builds
+        echo '=== Building STM32 G474 ==='
+        python3 tools/build_system/build.py --platform STM32 --mcu STM32G474xx --build-type Release --examples || true
+        
+        echo '=== Building STM32 F407 ==='
+        python3 tools/build_system/build.py --platform STM32 --mcu STM32F407xx --build-type Release --examples || true
+        
+        # TI C2000 builds (if toolchain available)
+        echo '=== Building TI C2000 F28P55x ==='
+        python3 tools/build_system/build.py --platform TI_C2000 --mcu F28P55x --build-type Release --examples || true
+        
+        echo '=== Build Summary ==='
+        find build/ -name '*.hex' -o -name '*.bin' -o -name '*.out' | sort
+        
+        echo 'Multi-platform build completed!'
+      "
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  mcu-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# =============================================================================
+# Volumes - Persistent storage for build artifacts and caches
+# =============================================================================
+volumes:
+  # Development volumes
+  build-cache:
+    driver: local
+  
+  # Platform-specific build caches
+  stm32-build-cache:
+    driver: local
+  
+  ti-c2000-build-cache:
+    driver: local
+  
+  multi-build-cache:
+    driver: local
+  
+  # Testing and documentation volumes
+  test-reports:
+    driver: local
+  
+  docs-output:
+    driver: local
+  
+  # Production artifacts
+  production-artifacts:
+    driver: local
+
+# =============================================================================
+# Development profiles for different use cases
+# =============================================================================
+# Usage examples:
+#
+# 1. Start development environment:
+#    docker-compose up mcu-dev
+#
+# 2. Build STM32 firmware:
+#    docker-compose up stm32-builder
+#
+# 3. Run tests:
+#    docker-compose up tester
+#
+# 4. Build for all platforms:
+#    docker-compose up multi-builder
+#
+# 5. Start documentation server:
+#    docker-compose up docs
+#
+# 6. Production deployment:
+#    docker-compose up production
+#
+# 7. Build specific platform with environment variables:
+#    PLATFORM=stm32 TARGET_MCU=STM32G474xx BUILD_TYPE=Debug docker-compose up stm32-builder
+#
+# 8. Interactive development with hardware access:
+#    docker-compose run --rm mcu-dev bash
+#
+# 9. Clean all volumes:
+#    docker-compose down -v
+#
+# 10. Build all images:
+#     docker-compose build

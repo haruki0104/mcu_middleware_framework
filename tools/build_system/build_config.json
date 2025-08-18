@@ -1,0 +1,27 @@
+{
+  "platforms": {
+    "TI_C2000": {
+      "toolchain_path": "/opt/ti/ccs/tools/compiler/ti-cgt-c2000",
+      "c2000ware_path": "/opt/ti/c2000/C2000Ware",
+      "supported_mcus": [
+        "F28P55x",
+        "F28P65x"
+      ],
+      "default_mcu": "F28P55x"
+    },
+    "STM32": {
+      "toolchain_path": "/usr/bin",
+      "stm32cube_path": "/opt/STM32Cube/Repository/STM32Cube_FW_G4_V1.5.0",
+      "supported_mcus": [
+        "STM32G474xx",
+        "STM32F407xx"
+      ],
+      "default_mcu": "STM32G474xx"
+    }
+  },
+  "build_types": [
+    "Debug",
+    "Release"
+  ],
+  "default_build_type": "Debug"
+}
