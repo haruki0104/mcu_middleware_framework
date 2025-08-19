@@ -85,7 +85,7 @@ class MCUBuilder:
         
         return make_args, make_env
     
-    def build_project(self, platform, mcu, build_type, clean=False, examples=True):
+    def build_project(self, platform, mcu, build_type, clean=False, examples=True, applications=True, app_name=None):
         """構建專案"""
         print(f"Building for {platform} {mcu} ({build_type})")
         
@@ -102,6 +102,21 @@ class MCUBuilder:
         make_cmd, make_env = self.generate_make_command(platform, mcu, build_type, build_path)
         if not examples:
             make_cmd.append("BUILD_EXAMPLES=OFF")
+        if not applications:
+            make_cmd.append("BUILD_APPLICATIONS=OFF")
+        if app_name:
+            make_cmd.append(f"BUILD_APPS={app_name}")
+        
+        # 如果指定了特定應用程序
+        if app_name:
+            make_cmd = [
+                "make",
+                f"TARGET_PLATFORM={platform}",
+                f"TARGET_MCU={mcu}",
+                f"BUILD_TYPE={build_type}",
+                "-f", "makefiles/applications.mk",
+                app_name
+            ]
         
         print(f"Running: {' '.join(make_cmd)}")
         
@@ -212,6 +227,11 @@ def main():
                        help="Clean build directory")
     parser.add_argument("--no-examples", action="store_true", 
                        help="Don't build examples")
+    parser.add_argument("--applications", action="store_true", 
+                       help="Build applications")
+    parser.add_argument("--no-applications", action="store_true", 
+                       help="Don't build applications")
+    parser.add_argument("--app-name", help="Build specific application")
     parser.add_argument("--list", action="store_true", 
                        help="List supported platforms")
     parser.add_argument("--flash", action="store_true", 
@@ -243,14 +263,29 @@ def main():
         print(f"Supported MCUs: {', '.join(supported_mcus)}")
         return
     
-    # 構建專案
-    success = builder.build_project(
-        args.platform, 
-        args.mcu, 
-        args.build_type,
-        clean=args.clean,
-        examples=not args.no_examples
-    )
+    # 處理特殊模式
+    if args.applications:
+        # 只構建應用程序
+        success = builder.build_project(
+            args.platform, 
+            args.mcu, 
+            args.build_type,
+            clean=args.clean,
+            examples=False,
+            applications=True,
+            app_name=args.app_name
+        )
+    else:
+        # 正常構建
+        success = builder.build_project(
+            args.platform, 
+            args.mcu, 
+            args.build_type,
+            clean=args.clean,
+            examples=not args.no_examples,
+            applications=not args.no_applications,
+            app_name=args.app_name
+        )
     
     if not success:
         sys.exit(1)

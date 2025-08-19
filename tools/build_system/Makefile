@@ -17,6 +17,7 @@ PROJECT_ROOT := ../..
 CORE_DIR := $(PROJECT_ROOT)/core
 PLATFORMS_DIR := $(PROJECT_ROOT)/platforms
 EXAMPLES_DIR := $(PROJECT_ROOT)/examples
+APPLICATIONS_DIR := $(PROJECT_ROOT)/applications
 
 # Platform detection - only error if not running help target
 ifeq (,$(filter help,$(MAKECMDGOALS)))
@@ -59,9 +60,11 @@ endif
 ifeq ($(TARGET_PLATFORM),STM32)
 PLATFORM_SOURCES := $(PLATFORMS_DIR)/stm32/stm32_hal.c
 INCLUDES += -I$(PLATFORMS_DIR)/stm32
+EXECUTABLE_EXT := elf
 else ifeq ($(TARGET_PLATFORM),TI_C2000)
 PLATFORM_SOURCES := $(PLATFORMS_DIR)/ti_c2000/ti_c2000_hal.c
 INCLUDES += -I$(PLATFORMS_DIR)/ti_c2000
+EXECUTABLE_EXT := out
 endif
 
 # All sources for the middleware library
@@ -70,7 +73,7 @@ LIB_OBJECTS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(notdir $(LIB_SOURCES)))
 
 # Default target
 .PHONY: all
-all: directories middleware examples
+all: directories middleware examples applications
 
 # Create build directories
 .PHONY: directories
@@ -114,12 +117,34 @@ else
 	@echo "Skipping examples (BUILD_EXAMPLES=OFF)"
 endif
 
+# Build applications
+.PHONY: applications
+applications: middleware
+ifneq ($(BUILD_APPLICATIONS),OFF)
+	@echo "Building applications..."
+	@$(MAKE) -f makefiles/applications.mk all
+else
+	@echo "Skipping applications (BUILD_APPLICATIONS=OFF)"
+endif
+
 # Clean build artifacts
 .PHONY: clean
 clean:
 	@echo "Cleaning build artifacts..."
 	@rm -rf $(BUILD_DIR)
 	@echo "Clean complete"
+
+# Clean only applications
+.PHONY: clean_applications
+clean_applications:
+	@echo "Cleaning applications..."
+	@$(MAKE) -f makefiles/applications.mk clean_applications
+
+# Clean only examples
+.PHONY: clean_examples
+clean_examples:
+	@echo "Cleaning examples..."
+	@$(MAKE) -f makefiles/examples.mk clean_examples
 
 # Install targets
 .PHONY: install
@@ -152,13 +177,17 @@ help:
 	@echo "Optional Variables:"
 	@echo "  BUILD_TYPE         Build type (Debug or Release, default: Debug)"
 	@echo "  BUILD_EXAMPLES     Build examples (ON or OFF, default: ON)"
+	@echo "  BUILD_APPLICATIONS Build applications (ON or OFF, default: ON)"
 	@echo "  TARGET_MCU         Target MCU (platform-specific)"
 	@echo ""
 	@echo "Targets:"
-	@echo "  all               Build middleware library and examples"
+	@echo "  all               Build middleware library, examples, and applications"
 	@echo "  middleware        Build middleware library only"
 	@echo "  examples          Build examples only"
+	@echo "  applications      Build applications only"
 	@echo "  clean             Remove all build artifacts"
+	@echo "  clean_examples    Clean examples only"
+	@echo "  clean_applications Clean applications only"
 	@echo "  install           Install library and headers"
 	@echo "  help              Show this help message"
 	@echo ""
@@ -166,6 +195,8 @@ help:
 	@echo "  make TARGET_PLATFORM=STM32 TARGET_MCU=STM32G474xx"
 	@echo "  make TARGET_PLATFORM=TI_C2000 TARGET_MCU=F28P55x BUILD_TYPE=Release"
 	@echo "  make TARGET_PLATFORM=STM32 BUILD_EXAMPLES=OFF"
+	@echo "  make TARGET_PLATFORM=STM32 applications"
+	@echo "  make -f makefiles/applications.mk new_app APP_NAME=sensor_monitor"
 
 # Debug target to show variables
 .PHONY: debug
