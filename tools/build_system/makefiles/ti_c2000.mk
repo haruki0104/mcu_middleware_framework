@@ -1,9 +1,12 @@
 # TI C2000 Platform-specific Makefile Configuration
 # TI C2000 toolchain and DriverLib configuration
+# Supports TI-RTOS integration for real-time applications
 
 # Default toolchain paths
 TI_C2000_TOOLCHAIN_PATH ?= /opt/ti/ccs/tools/compiler/ti-cgt-c2000
 C2000WARE_PATH ?= /opt/ti/c2000/C2000Ware
+XDC_INSTALL_DIR ?= /opt/ti/xdctools_3_62_00_08_core
+TIRTOS_INSTALL_DIR ?= $(C2000WARE_PATH)
 
 # Default MCU if not specified
 TARGET_MCU ?= F28P55x
@@ -36,6 +39,13 @@ TI_C2000_INCLUDES += -I$(MCU_INCLUDE_DIR)/common/include
 TI_C2000_INCLUDES += -I$(MCU_DRIVERLIB_DIR)
 TI_C2000_INCLUDES += -I$(TI_C2000_TOOLCHAIN_PATH)/include
 
+# TI-RTOS includes (if enabled)
+ifdef USE_TI_RTOS
+TI_C2000_INCLUDES += -I$(TIRTOS_INSTALL_DIR)/source
+TI_C2000_INCLUDES += -I$(XDC_INSTALL_DIR)/packages
+TI_C2000_INCLUDES += -I$(XDC_INSTALL_DIR)/packages/ti/sysbios
+endif
+
 # Add TI C2000 includes to global includes
 INCLUDES += $(TI_C2000_INCLUDES)
 
@@ -62,6 +72,13 @@ PLATFORM_DEFINES += -D__TMS320C28XX__
 PLATFORM_DEFINES += -DCURRENT_PLATFORM=PLATFORM_TI_C2000
 PLATFORM_DEFINES += -D$(TARGET_MCU)=1
 
+# TI-RTOS defines (if enabled)
+ifdef USE_TI_RTOS
+PLATFORM_DEFINES += -DUSE_TI_RTOS=1
+PLATFORM_DEFINES += -Dxdc_target_types__=ti/targets/std.h
+PLATFORM_DEFINES += -Dxdc_target_name__=C28_float
+endif
+
 # Linker flags
 LDFLAGS := -v28
 LDFLAGS += -ml
@@ -77,6 +94,13 @@ LDFLAGS += --priority
 LDFLAGS += -i$(TI_C2000_TOOLCHAIN_PATH)/lib
 LDFLAGS += -i$(TI_C2000_TOOLCHAIN_PATH)/include
 LDFLAGS += --library=libc.a
+
+# TI-RTOS libraries (if enabled)
+ifdef USE_TI_RTOS
+LDFLAGS += --library=$(TIRTOS_INSTALL_DIR)/lib/ti.sysbios.ae28fp
+LDFLAGS += --library=$(TIRTOS_INSTALL_DIR)/lib/ti.drivers.ae28fp
+endif
+
 LDFLAGS += $(MCU_LINKER_CMD)
 
 # DriverLib library path

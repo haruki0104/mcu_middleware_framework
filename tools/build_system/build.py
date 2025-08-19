@@ -85,7 +85,7 @@ class MCUBuilder:
         
         return make_args, make_env
     
-    def build_project(self, platform, mcu, build_type, clean=False, examples=True, applications=True, app_name=None):
+    def build_project(self, platform, mcu, build_type, clean=False, examples=True, applications=True, app_name=None, use_rtos=False):
         """構建專案"""
         print(f"Building for {platform} {mcu} ({build_type})")
         
@@ -106,6 +106,8 @@ class MCUBuilder:
             make_cmd.append("BUILD_APPLICATIONS=OFF")
         if app_name:
             make_cmd.append(f"BUILD_APPS={app_name}")
+        if use_rtos and platform == "TI_C2000":
+            make_cmd.append("USE_TI_RTOS=1")
         
         # 如果指定了特定應用程序
         if app_name:
@@ -232,6 +234,8 @@ def main():
     parser.add_argument("--no-applications", action="store_true", 
                        help="Don't build applications")
     parser.add_argument("--app-name", help="Build specific application")
+    parser.add_argument("--rtos", action="store_true", 
+                       help="Build with TI-RTOS support (TI C2000 only)")
     parser.add_argument("--list", action="store_true", 
                        help="List supported platforms")
     parser.add_argument("--flash", action="store_true", 
@@ -273,7 +277,8 @@ def main():
             clean=args.clean,
             examples=False,
             applications=True,
-            app_name=args.app_name
+            app_name=args.app_name,
+            use_rtos=args.rtos
         )
     else:
         # 正常構建
@@ -284,7 +289,8 @@ def main():
             clean=args.clean,
             examples=not args.no_examples,
             applications=not args.no_applications,
-            app_name=args.app_name
+            app_name=args.app_name,
+            use_rtos=args.rtos
         )
     
     if not success:
